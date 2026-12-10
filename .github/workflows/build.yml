@@ -699,6 +699,12 @@ jobs:
             cp -P build/bin/*.so* "$D/" 2>/dev/null || true
             cp -P build/bin/*.dylib "$D/" 2>/dev/null || true
           fi
+          # The server serves its frontend and supporting data from directories beside the executable.
+          # stage_assets.cmake has already populated these under the selected runtime output directory.
+          for asset_dir in ui catalog skills; do
+            if [ -d "$WB/$asset_dir" ]; then cp -a "$WB/$asset_dir" "$D/"; fi
+          done
+          test -f "$D/ui/index.html" || { echo "web UI missing from release package: expected $D/ui/index.html" >&2; find "$WB" -maxdepth 3 -type f | sort | head -100; exit 1; }
           ls "$D" | grep -q 'ggml-cpu' || { echo "no CPU backend module in the package" >&2; ls "$D"; exit 1; }
           cp LICENSE THIRD_PARTY_LICENSES "$D/" 2>/dev/null || true
           if [ "${{ runner.os }}" = "Windows" ]; then
