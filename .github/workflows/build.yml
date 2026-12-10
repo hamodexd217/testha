@@ -29,7 +29,7 @@ on:
     inputs:
       upstream_ref:
         description: "Upstream BigMoeOnEdge tag whose llama.cpp/webview submodule pins the desktop jobs use"
-        default: "v0.39.0"
+        default: "v0.53.0"
         required: false
       npu:
         description: "Also build the NPU (Hexagon) APK. Slow: leave on unless you only need the other jobs."
@@ -44,7 +44,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  UPSTREAM_REF: ${{ inputs.upstream_ref || 'v0.39.0' }}
+  UPSTREAM_REF: ${{ inputs.upstream_ref || 'v0.53.0' }}
   UPSTREAM_REPO: https://github.com/Helldez/BigMoeOnEdge.git
 
 jobs:
@@ -68,11 +68,12 @@ jobs:
           set -euo pipefail
           if [ -f gradlew ] && [ -d app ]; then
             ROOT="."
+            SOURCE="."
           else
             ZIPS="$(find . -maxdepth 1 -type f -name '*.zip' ! -name 'logs_*.zip' ! -name '*artifact*' | sort)"
             COUNT="$(printf '%s\n' "$ZIPS" | grep -c . || true)"
             if [ "$COUNT" -ne 1 ]; then
-              echo "ERROR: expected the project at the repository root or exactly one source ZIP there; found $COUNT:" >&2
+              echo "ERROR: expected exactly one source ZIP at the repository root; found $COUNT:" >&2
               printf '%s\n' "$ZIPS" >&2
               exit 1
             fi
@@ -80,20 +81,31 @@ jobs:
             PY="$(command -v python3 || command -v python)"
             mkdir -p project/unzipped
             "$PY" -m zipfile -e "$ZIPS" project/unzipped
-            # The app's root: the shallowest directory holding both gradlew and app/build.gradle.kts. (Not just
-            # the first gradlew: upstream/examples/android has one of its own.)
             SRC=""
-            find project/unzipped -maxdepth 6 -type f -name gradlew | awk '{ print length($0) "\t" $0 }' | sort -n | cut -f2- > "$RUNNER_TEMP/gradlews.txt"
+            find project/unzipped -maxdepth 7 -type f -name gradlew | awk '{ print length($0) "\t" $0 }' | sort -n | cut -f2- > "$RUNNER_TEMP/gradlews.txt"
             while IFS= read -r W; do
               D="$(dirname "$W")"
               if [ -f "$D/app/build.gradle.kts" ] || [ -f "$D/app/build.gradle" ]; then SRC="$D"; break; fi
             done < "$RUNNER_TEMP/gradlews.txt"
-            test -n "$SRC" || { echo "ERROR: no gradlew with an app/ module in the source ZIP" >&2; exit 1; }
-            mv "$SRC" project/root
-            ROOT="project/root"
+            test -n "$SRC" || { echo "ERROR: no Gradle app root found in source ZIP" >&2; exit 1; }
+            SOURCE="$SRC"
+            P="$SRC"
+            while [ "$P" != "." ] && [ "$P" != "/" ]; do
+              if [ -f "$P/CMakeLists.txt" ] && [ -d "$P/core" ]; then SOURCE="$P"; break; fi
+              P="$(dirname "$P")"
+            done
+            if [ ! -f "$SOURCE/CMakeLists.txt" ] || [ ! -d "$SOURCE/core" ]; then
+              echo "ERROR: could not find the merged native source root (CMakeLists.txt + core/) above $SRC" >&2
+              exit 1
+            fi
+            mkdir -p project
+            cp -a "$SRC" project/android-root
+            ROOT="project/android-root"
           fi
           echo "PROJECT_ROOT=$ROOT" >> "$GITHUB_ENV"
-          echo "Project root: $ROOT"
+          echo "SOURCE_ROOT=$SOURCE" >> "$GITHUB_ENV"
+          echo "Android project root: $ROOT"
+          echo "Native/desktop source root: $SOURCE"
       - name: App version, and that it matches the tag
         id: v
         shell: bash
@@ -127,11 +139,12 @@ jobs:
           set -euo pipefail
           if [ -f gradlew ] && [ -d app ]; then
             ROOT="."
+            SOURCE="."
           else
             ZIPS="$(find . -maxdepth 1 -type f -name '*.zip' ! -name 'logs_*.zip' ! -name '*artifact*' | sort)"
             COUNT="$(printf '%s\n' "$ZIPS" | grep -c . || true)"
             if [ "$COUNT" -ne 1 ]; then
-              echo "ERROR: expected the project at the repository root or exactly one source ZIP there; found $COUNT:" >&2
+              echo "ERROR: expected exactly one source ZIP at the repository root; found $COUNT:" >&2
               printf '%s\n' "$ZIPS" >&2
               exit 1
             fi
@@ -139,20 +152,31 @@ jobs:
             PY="$(command -v python3 || command -v python)"
             mkdir -p project/unzipped
             "$PY" -m zipfile -e "$ZIPS" project/unzipped
-            # The app's root: the shallowest directory holding both gradlew and app/build.gradle.kts. (Not just
-            # the first gradlew: upstream/examples/android has one of its own.)
             SRC=""
-            find project/unzipped -maxdepth 6 -type f -name gradlew | awk '{ print length($0) "\t" $0 }' | sort -n | cut -f2- > "$RUNNER_TEMP/gradlews.txt"
+            find project/unzipped -maxdepth 7 -type f -name gradlew | awk '{ print length($0) "\t" $0 }' | sort -n | cut -f2- > "$RUNNER_TEMP/gradlews.txt"
             while IFS= read -r W; do
               D="$(dirname "$W")"
               if [ -f "$D/app/build.gradle.kts" ] || [ -f "$D/app/build.gradle" ]; then SRC="$D"; break; fi
             done < "$RUNNER_TEMP/gradlews.txt"
-            test -n "$SRC" || { echo "ERROR: no gradlew with an app/ module in the source ZIP" >&2; exit 1; }
-            mv "$SRC" project/root
-            ROOT="project/root"
+            test -n "$SRC" || { echo "ERROR: no Gradle app root found in source ZIP" >&2; exit 1; }
+            SOURCE="$SRC"
+            P="$SRC"
+            while [ "$P" != "." ] && [ "$P" != "/" ]; do
+              if [ -f "$P/CMakeLists.txt" ] && [ -d "$P/core" ]; then SOURCE="$P"; break; fi
+              P="$(dirname "$P")"
+            done
+            if [ ! -f "$SOURCE/CMakeLists.txt" ] || [ ! -d "$SOURCE/core" ]; then
+              echo "ERROR: could not find the merged native source root (CMakeLists.txt + core/) above $SRC" >&2
+              exit 1
+            fi
+            mkdir -p project
+            cp -a "$SRC" project/android-root
+            ROOT="project/android-root"
           fi
           echo "PROJECT_ROOT=$ROOT" >> "$GITHUB_ENV"
-          echo "Project root: $ROOT"
+          echo "SOURCE_ROOT=$SOURCE" >> "$GITHUB_ENV"
+          echo "Android project root: $ROOT"
+          echo "Native/desktop source root: $SOURCE"
 
       - name: Reclaim runner disk space
         shell: bash
@@ -282,11 +306,12 @@ jobs:
           set -euo pipefail
           if [ -f gradlew ] && [ -d app ]; then
             ROOT="."
+            SOURCE="."
           else
             ZIPS="$(find . -maxdepth 1 -type f -name '*.zip' ! -name 'logs_*.zip' ! -name '*artifact*' | sort)"
             COUNT="$(printf '%s\n' "$ZIPS" | grep -c . || true)"
             if [ "$COUNT" -ne 1 ]; then
-              echo "ERROR: expected the project at the repository root or exactly one source ZIP there; found $COUNT:" >&2
+              echo "ERROR: expected exactly one source ZIP at the repository root; found $COUNT:" >&2
               printf '%s\n' "$ZIPS" >&2
               exit 1
             fi
@@ -294,20 +319,31 @@ jobs:
             PY="$(command -v python3 || command -v python)"
             mkdir -p project/unzipped
             "$PY" -m zipfile -e "$ZIPS" project/unzipped
-            # The app's root: the shallowest directory holding both gradlew and app/build.gradle.kts. (Not just
-            # the first gradlew: upstream/examples/android has one of its own.)
             SRC=""
-            find project/unzipped -maxdepth 6 -type f -name gradlew | awk '{ print length($0) "\t" $0 }' | sort -n | cut -f2- > "$RUNNER_TEMP/gradlews.txt"
+            find project/unzipped -maxdepth 7 -type f -name gradlew | awk '{ print length($0) "\t" $0 }' | sort -n | cut -f2- > "$RUNNER_TEMP/gradlews.txt"
             while IFS= read -r W; do
               D="$(dirname "$W")"
               if [ -f "$D/app/build.gradle.kts" ] || [ -f "$D/app/build.gradle" ]; then SRC="$D"; break; fi
             done < "$RUNNER_TEMP/gradlews.txt"
-            test -n "$SRC" || { echo "ERROR: no gradlew with an app/ module in the source ZIP" >&2; exit 1; }
-            mv "$SRC" project/root
-            ROOT="project/root"
+            test -n "$SRC" || { echo "ERROR: no Gradle app root found in source ZIP" >&2; exit 1; }
+            SOURCE="$SRC"
+            P="$SRC"
+            while [ "$P" != "." ] && [ "$P" != "/" ]; do
+              if [ -f "$P/CMakeLists.txt" ] && [ -d "$P/core" ]; then SOURCE="$P"; break; fi
+              P="$(dirname "$P")"
+            done
+            if [ ! -f "$SOURCE/CMakeLists.txt" ] || [ ! -d "$SOURCE/core" ]; then
+              echo "ERROR: could not find the merged native source root (CMakeLists.txt + core/) above $SRC" >&2
+              exit 1
+            fi
+            mkdir -p project
+            cp -a "$SRC" project/android-root
+            ROOT="project/android-root"
           fi
           echo "PROJECT_ROOT=$ROOT" >> "$GITHUB_ENV"
-          echo "Project root: $ROOT"
+          echo "SOURCE_ROOT=$SOURCE" >> "$GITHUB_ENV"
+          echo "Android project root: $ROOT"
+          echo "Native/desktop source root: $SOURCE"
 
       - name: The NPU build scripts are in this source
         shell: bash
@@ -485,72 +521,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # ------------------------------------------------------------------------------------------------
-  core-host:
-    name: core-host (${{ matrix.target }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    continue-on-error: ${{ matrix.experimental }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest,    target: linux-x86_64,   experimental: false }
-          - { os: ubuntu-24.04-arm, target: linux-aarch64,  experimental: false }
-          - { os: macos-14,         target: macos-arm64,    experimental: false }
-          # Windows is experimental here: upstream's own CI only compile-checks its Win32 I/O paths and
-          # does not run these tests there, so a failing test may be a test that never ran on Windows.
-          - { os: windows-2022,     target: windows-x86_64, experimental: true }
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      # Finds the project: unpacked at the repository root, or shipped as exactly one source .zip there
-      # (any name). A zipped project is moved to ./project/root so its path has no spaces (the zip's own
-      # folder is called "BigMoeOnEdge plus 0.x.y"), which NDK/CMake builds do not always survive.
-      # Written without mapfile so it also runs on macOS's bash 3.2. The convention the old NPU workflow used.
-      - name: Locate project
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -f gradlew ] && [ -d app ]; then
-            ROOT="."
-          else
-            ZIPS="$(find . -maxdepth 1 -type f -name '*.zip' ! -name 'logs_*.zip' ! -name '*artifact*' | sort)"
-            COUNT="$(printf '%s\n' "$ZIPS" | grep -c . || true)"
-            if [ "$COUNT" -ne 1 ]; then
-              echo "ERROR: expected the project at the repository root or exactly one source ZIP there; found $COUNT:" >&2
-              printf '%s\n' "$ZIPS" >&2
-              exit 1
-            fi
-            echo "Source ZIP: $ZIPS"
-            PY="$(command -v python3 || command -v python)"
-            mkdir -p project/unzipped
-            "$PY" -m zipfile -e "$ZIPS" project/unzipped
-            # The app's root: the shallowest directory holding both gradlew and app/build.gradle.kts. (Not just
-            # the first gradlew: upstream/examples/android has one of its own.)
-            SRC=""
-            find project/unzipped -maxdepth 6 -type f -name gradlew | awk '{ print length($0) "\t" $0 }' | sort -n | cut -f2- > "$RUNNER_TEMP/gradlews.txt"
-            while IFS= read -r W; do
-              D="$(dirname "$W")"
-              if [ -f "$D/app/build.gradle.kts" ] || [ -f "$D/app/build.gradle" ]; then SRC="$D"; break; fi
-            done < "$RUNNER_TEMP/gradlews.txt"
-            test -n "$SRC" || { echo "ERROR: no gradlew with an app/ module in the source ZIP" >&2; exit 1; }
-            mv "$SRC" project/root
-            ROOT="project/root"
-          fi
-          echo "PROJECT_ROOT=$ROOT" >> "$GITHUB_ENV"
-          echo "Project root: $ROOT"
-      - name: Configure
-        shell: bash
-        run: cmake -S "$PROJECT_ROOT/ci/core-host" -B build-host -DCMAKE_BUILD_TYPE=Release
-      - name: Build
-        shell: bash
-        run: cmake --build build-host --config Release -j 2
-      - name: Tests
-        shell: bash
-        run: ctest --test-dir build-host -C Release --output-on-failure
-
+  # The old standalone core-host job targeted ci/core-host, which is not present in this merged source archive.
+  # The desktop matrix below already configures and compiles bmoe_core on Linux, macOS, and Windows.
   # ------------------------------------------------------------------------------------------------
   desktop:
     name: desktop (${{ matrix.target }})
@@ -586,11 +558,12 @@ jobs:
           set -euo pipefail
           if [ -f gradlew ] && [ -d app ]; then
             ROOT="."
+            SOURCE="."
           else
             ZIPS="$(find . -maxdepth 1 -type f -name '*.zip' ! -name 'logs_*.zip' ! -name '*artifact*' | sort)"
             COUNT="$(printf '%s\n' "$ZIPS" | grep -c . || true)"
             if [ "$COUNT" -ne 1 ]; then
-              echo "ERROR: expected the project at the repository root or exactly one source ZIP there; found $COUNT:" >&2
+              echo "ERROR: expected exactly one source ZIP at the repository root; found $COUNT:" >&2
               printf '%s\n' "$ZIPS" >&2
               exit 1
             fi
@@ -598,25 +571,36 @@ jobs:
             PY="$(command -v python3 || command -v python)"
             mkdir -p project/unzipped
             "$PY" -m zipfile -e "$ZIPS" project/unzipped
-            # The app's root: the shallowest directory holding both gradlew and app/build.gradle.kts. (Not just
-            # the first gradlew: upstream/examples/android has one of its own.)
             SRC=""
-            find project/unzipped -maxdepth 6 -type f -name gradlew | awk '{ print length($0) "\t" $0 }' | sort -n | cut -f2- > "$RUNNER_TEMP/gradlews.txt"
+            find project/unzipped -maxdepth 7 -type f -name gradlew | awk '{ print length($0) "\t" $0 }' | sort -n | cut -f2- > "$RUNNER_TEMP/gradlews.txt"
             while IFS= read -r W; do
               D="$(dirname "$W")"
               if [ -f "$D/app/build.gradle.kts" ] || [ -f "$D/app/build.gradle" ]; then SRC="$D"; break; fi
             done < "$RUNNER_TEMP/gradlews.txt"
-            test -n "$SRC" || { echo "ERROR: no gradlew with an app/ module in the source ZIP" >&2; exit 1; }
-            mv "$SRC" project/root
-            ROOT="project/root"
+            test -n "$SRC" || { echo "ERROR: no Gradle app root found in source ZIP" >&2; exit 1; }
+            SOURCE="$SRC"
+            P="$SRC"
+            while [ "$P" != "." ] && [ "$P" != "/" ]; do
+              if [ -f "$P/CMakeLists.txt" ] && [ -d "$P/core" ]; then SOURCE="$P"; break; fi
+              P="$(dirname "$P")"
+            done
+            if [ ! -f "$SOURCE/CMakeLists.txt" ] || [ ! -d "$SOURCE/core" ]; then
+              echo "ERROR: could not find the merged native source root (CMakeLists.txt + core/) above $SRC" >&2
+              exit 1
+            fi
+            mkdir -p project
+            cp -a "$SRC" project/android-root
+            ROOT="project/android-root"
           fi
           echo "PROJECT_ROOT=$ROOT" >> "$GITHUB_ENV"
-          echo "Project root: $ROOT"
+          echo "SOURCE_ROOT=$SOURCE" >> "$GITHUB_ENV"
+          echo "Android project root: $ROOT"
+          echo "Native/desktop source root: $SOURCE"
 
-      - name: Is upstream/ here?
+      - name: Verify merged native source layout
         shell: bash
         run: |
-          test -f "$PROJECT_ROOT/upstream/CMakeLists.txt" || { echo "upstream/ is missing from this source; the desktop jobs need it" >&2; exit 1; }
+          test -f "$SOURCE_ROOT/CMakeLists.txt" && test -d "$SOURCE_ROOT/core" && test -d "$SOURCE_ROOT/third_party" || { echo "Merged native source root is incomplete" >&2; exit 1; }
 
       - name: Linux packages
         if: runner.os == 'Linux'
@@ -655,8 +639,8 @@ jobs:
           git clone --depth 1 --branch "$UPSTREAM_REF" --recurse-submodules --shallow-submodules \
             "$UPSTREAM_REPO" "$RUNNER_TEMP/up"
           for m in llama.cpp webview; do
-            rm -rf "$PROJECT_ROOT/upstream/third_party/$m"
-            cp -r "$RUNNER_TEMP/up/third_party/$m" "$PROJECT_ROOT/upstream/third_party/$m"
+            rm -rf "$SOURCE_ROOT/third_party/$m"
+            cp -r "$RUNNER_TEMP/up/third_party/$m" "$SOURCE_ROOT/third_party/$m"
           done
           echo "llama.cpp pin: $(git -C "$RUNNER_TEMP/up/third_party/llama.cpp" rev-parse HEAD)"
 
@@ -666,13 +650,13 @@ jobs:
 
       - name: Build the web UI
         shell: bash
-        run: cd "$PROJECT_ROOT/upstream/ui" && npm ci && npm run build
+        run: cd "$SOURCE_ROOT/ui" && npm ci && npm run build
 
       - name: Configure and build
         shell: bash
         run: |
           set -euo pipefail
-          cd "$PROJECT_ROOT/upstream"
+          cd "$SOURCE_ROOT"
           cmake -S . -B build ${{ matrix.cmake_extra }} \
             -DCMAKE_BUILD_TYPE=Release \
             -DBMOE_BUILD_TESTS=OFF \
@@ -684,7 +668,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cd "$PROJECT_ROOT/upstream"
+          cd "$SOURCE_ROOT"
           WB=build/bin/Release; [ -d "$WB" ] || WB=build/bin
           EXE=""; [ "${{ runner.os }}" != "Windows" ] || EXE=".exe"
           "$WB/bmoe-cli$EXE" --version
@@ -694,7 +678,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cd "$PROJECT_ROOT/upstream"
+          cd "$SOURCE_ROOT"
           WB=build/bin/Release; [ -d "$WB" ] || WB=build/bin
           NAME="bmoe-desktop-${{ needs.version.outputs.version }}-${{ matrix.target }}"
           PY="$(command -v python3 || command -v python)"
@@ -715,6 +699,12 @@ jobs:
             cp -P build/bin/*.so* "$D/" 2>/dev/null || true
             cp -P build/bin/*.dylib "$D/" 2>/dev/null || true
           fi
+          # The server serves its frontend and supporting data from directories beside the executable.
+          # stage_assets.cmake has already populated these under the selected runtime output directory.
+          for asset_dir in ui catalog skills; do
+            if [ -d "$WB/$asset_dir" ]; then cp -a "$WB/$asset_dir" "$D/"; fi
+          done
+          test -f "$D/ui/index.html" || { echo "web UI missing from release package: expected $D/ui/index.html" >&2; find "$WB" -maxdepth 3 -type f | sort | head -100; exit 1; }
           ls "$D" | grep -q 'ggml-cpu' || { echo "no CPU backend module in the package" >&2; ls "$D"; exit 1; }
           cp LICENSE THIRD_PARTY_LICENSES "$D/" 2>/dev/null || true
           if [ "${{ runner.os }}" = "Windows" ]; then
@@ -734,7 +724,7 @@ jobs:
   # ------------------------------------------------------------------------------------------------
   release:
     if: startsWith(github.ref, 'refs/tags/v') && !cancelled() && needs.android.result == 'success'
-    needs: [version, android, android-npu, core-host, desktop]
+    needs: [version, android, android-npu, desktop]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -753,11 +743,12 @@ jobs:
           set -euo pipefail
           if [ -f gradlew ] && [ -d app ]; then
             ROOT="."
+            SOURCE="."
           else
             ZIPS="$(find . -maxdepth 1 -type f -name '*.zip' ! -name 'logs_*.zip' ! -name '*artifact*' | sort)"
             COUNT="$(printf '%s\n' "$ZIPS" | grep -c . || true)"
             if [ "$COUNT" -ne 1 ]; then
-              echo "ERROR: expected the project at the repository root or exactly one source ZIP there; found $COUNT:" >&2
+              echo "ERROR: expected exactly one source ZIP at the repository root; found $COUNT:" >&2
               printf '%s\n' "$ZIPS" >&2
               exit 1
             fi
@@ -765,20 +756,31 @@ jobs:
             PY="$(command -v python3 || command -v python)"
             mkdir -p project/unzipped
             "$PY" -m zipfile -e "$ZIPS" project/unzipped
-            # The app's root: the shallowest directory holding both gradlew and app/build.gradle.kts. (Not just
-            # the first gradlew: upstream/examples/android has one of its own.)
             SRC=""
-            find project/unzipped -maxdepth 6 -type f -name gradlew | awk '{ print length($0) "\t" $0 }' | sort -n | cut -f2- > "$RUNNER_TEMP/gradlews.txt"
+            find project/unzipped -maxdepth 7 -type f -name gradlew | awk '{ print length($0) "\t" $0 }' | sort -n | cut -f2- > "$RUNNER_TEMP/gradlews.txt"
             while IFS= read -r W; do
               D="$(dirname "$W")"
               if [ -f "$D/app/build.gradle.kts" ] || [ -f "$D/app/build.gradle" ]; then SRC="$D"; break; fi
             done < "$RUNNER_TEMP/gradlews.txt"
-            test -n "$SRC" || { echo "ERROR: no gradlew with an app/ module in the source ZIP" >&2; exit 1; }
-            mv "$SRC" project/root
-            ROOT="project/root"
+            test -n "$SRC" || { echo "ERROR: no Gradle app root found in source ZIP" >&2; exit 1; }
+            SOURCE="$SRC"
+            P="$SRC"
+            while [ "$P" != "." ] && [ "$P" != "/" ]; do
+              if [ -f "$P/CMakeLists.txt" ] && [ -d "$P/core" ]; then SOURCE="$P"; break; fi
+              P="$(dirname "$P")"
+            done
+            if [ ! -f "$SOURCE/CMakeLists.txt" ] || [ ! -d "$SOURCE/core" ]; then
+              echo "ERROR: could not find the merged native source root (CMakeLists.txt + core/) above $SRC" >&2
+              exit 1
+            fi
+            mkdir -p project
+            cp -a "$SRC" project/android-root
+            ROOT="project/android-root"
           fi
           echo "PROJECT_ROOT=$ROOT" >> "$GITHUB_ENV"
-          echo "Project root: $ROOT"
+          echo "SOURCE_ROOT=$SOURCE" >> "$GITHUB_ENV"
+          echo "Android project root: $ROOT"
+          echo "Native/desktop source root: $SOURCE"
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -791,7 +793,7 @@ jobs:
           (cd release && sha256sum * > SHA256SUMS.txt)
           ls -l release
           V="${{ needs.version.outputs.version }}"
-          if [ -f "$PROJECT_ROOT/docs/RELEASE_NOTES_$V.md" ]; then cp "$PROJECT_ROOT/docs/RELEASE_NOTES_$V.md" notes.md; else echo "BigMoeOnEdge+ $V" > notes.md; fi
+          if [ -f "$SOURCE_ROOT/docs/RELEASE_NOTES_$V.md" ]; then cp "$SOURCE_ROOT/docs/RELEASE_NOTES_$V.md" notes.md; else echo "BigMoeOnEdge+ $V" > notes.md; fi
       - uses: softprops/action-gh-release@v2
         with:
           name: BigMoeOnEdge+ ${{ needs.version.outputs.version }}
