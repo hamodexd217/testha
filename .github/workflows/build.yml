@@ -29,7 +29,7 @@ on:
     inputs:
       upstream_ref:
         description: "Upstream BigMoeOnEdge tag whose llama.cpp/webview submodule pins the desktop jobs use"
-        default: "v0.39.0"
+        default: "v0.53.0"
         required: false
       npu:
         description: "Also build the NPU (Hexagon) APK. Slow: leave on unless you only need the other jobs."
@@ -44,7 +44,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  UPSTREAM_REF: ${{ inputs.upstream_ref || 'v0.39.0' }}
+  UPSTREAM_REF: ${{ inputs.upstream_ref || 'v0.53.0' }}
   UPSTREAM_REPO: https://github.com/Helldez/BigMoeOnEdge.git
 
 jobs:
@@ -521,84 +521,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # ------------------------------------------------------------------------------------------------
-  core-host:
-    name: core-host (${{ matrix.target }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    continue-on-error: ${{ matrix.experimental }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest,    target: linux-x86_64,   experimental: false }
-          - { os: ubuntu-24.04-arm, target: linux-aarch64,  experimental: false }
-          - { os: macos-14,         target: macos-arm64,    experimental: false }
-          # Windows is experimental here: upstream's own CI only compile-checks its Win32 I/O paths and
-          # does not run these tests there, so a failing test may be a test that never ran on Windows.
-          - { os: windows-2022,     target: windows-x86_64, experimental: true }
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      # Finds the project: unpacked at the repository root, or shipped as exactly one source .zip there
-      # (any name). A zipped project is moved to ./project/root so its path has no spaces (the zip's own
-      # folder is called "BigMoeOnEdge plus 0.x.y"), which NDK/CMake builds do not always survive.
-      # Written without mapfile so it also runs on macOS's bash 3.2. The convention the old NPU workflow used.
-      - name: Locate project
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -f gradlew ] && [ -d app ]; then
-            ROOT="."
-            SOURCE="."
-          else
-            ZIPS="$(find . -maxdepth 1 -type f -name '*.zip' ! -name 'logs_*.zip' ! -name '*artifact*' | sort)"
-            COUNT="$(printf '%s\n' "$ZIPS" | grep -c . || true)"
-            if [ "$COUNT" -ne 1 ]; then
-              echo "ERROR: expected exactly one source ZIP at the repository root; found $COUNT:" >&2
-              printf '%s\n' "$ZIPS" >&2
-              exit 1
-            fi
-            echo "Source ZIP: $ZIPS"
-            PY="$(command -v python3 || command -v python)"
-            mkdir -p project/unzipped
-            "$PY" -m zipfile -e "$ZIPS" project/unzipped
-            SRC=""
-            find project/unzipped -maxdepth 7 -type f -name gradlew | awk '{ print length($0) "\t" $0 }' | sort -n | cut -f2- > "$RUNNER_TEMP/gradlews.txt"
-            while IFS= read -r W; do
-              D="$(dirname "$W")"
-              if [ -f "$D/app/build.gradle.kts" ] || [ -f "$D/app/build.gradle" ]; then SRC="$D"; break; fi
-            done < "$RUNNER_TEMP/gradlews.txt"
-            test -n "$SRC" || { echo "ERROR: no Gradle app root found in source ZIP" >&2; exit 1; }
-            SOURCE="$SRC"
-            P="$SRC"
-            while [ "$P" != "." ] && [ "$P" != "/" ]; do
-              if [ -f "$P/CMakeLists.txt" ] && [ -d "$P/core" ]; then SOURCE="$P"; break; fi
-              P="$(dirname "$P")"
-            done
-            if [ ! -f "$SOURCE/CMakeLists.txt" ] || [ ! -d "$SOURCE/core" ]; then
-              echo "ERROR: could not find the merged native source root (CMakeLists.txt + core/) above $SRC" >&2
-              exit 1
-            fi
-            mkdir -p project
-            cp -a "$SRC" project/android-root
-            ROOT="project/android-root"
-          fi
-          echo "PROJECT_ROOT=$ROOT" >> "$GITHUB_ENV"
-          echo "SOURCE_ROOT=$SOURCE" >> "$GITHUB_ENV"
-          echo "Android project root: $ROOT"
-          echo "Native/desktop source root: $SOURCE"
-      - name: Configure
-        shell: bash
-        run: cmake -S "$SOURCE_ROOT/ci/core-host" -B build-host -DCMAKE_BUILD_TYPE=Release
-      - name: Build
-        shell: bash
-        run: cmake --build build-host --config Release -j 2
-      - name: Tests
-        shell: bash
-        run: ctest --test-dir build-host -C Release --output-on-failure
-
+  # The old standalone core-host job targeted ci/core-host, which is not present in this merged source archive.
+  # The desktop matrix below already configures and compiles bmoe_core on Linux, macOS, and Windows.
   # ------------------------------------------------------------------------------------------------
   desktop:
     name: desktop (${{ matrix.target }})
@@ -794,7 +718,7 @@ jobs:
   # ------------------------------------------------------------------------------------------------
   release:
     if: startsWith(github.ref, 'refs/tags/v') && !cancelled() && needs.android.result == 'success'
-    needs: [version, android, android-npu, core-host, desktop]
+    needs: [version, android, android-npu, desktop]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
